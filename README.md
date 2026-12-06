@@ -2,7 +2,7 @@
 
 A REST API for wallet-to-wallet transfers built with Node.js, TypeScript, and Express.
 
-Currently, the project includes the Express application scaffold, TypeScript configuration, Jest/Supertest setup, a health-check endpoint (`GET /health`), an in-memory account model and repository, and an account lookup endpoint (`GET /accounts/:id`). Transfer functionality has not been implemented yet.
+Currently, the project includes the Express application scaffold, TypeScript configuration, Jest/Supertest setup, a health-check endpoint (`GET /health`), an in-memory account model and repository, an account lookup endpoint (`GET /accounts/:id`), and the core transfer service business logic. The `POST /transfer` HTTP endpoint, idempotency handling, and the dedicated atomic repository update operation have not been implemented yet.
 
 ## Technology Stack
 
@@ -86,12 +86,16 @@ src/
   routes/
     account.routes.ts           # Account route definitions (/accounts)
     index.ts                    # Root router (/health and /accounts)
+  services/
+    transfer.service.ts         # Transfer business rules and balance update orchestration
   types/
     account.ts                  # Account interface definition
+    transfer.ts                 # TransferRequest and TransferResult interfaces
 tests/
   account.repository.test.ts    # AccountRepository unit tests
   account.routes.test.ts        # Account endpoint integration tests
   app.test.ts                   # Health-check integration tests
+  transfer.service.test.ts      # TransferService unit tests
 .gitignore
 jest.config.ts                  # Jest and ts-jest configuration
 package.json
@@ -138,9 +142,48 @@ By default, `AccountRepository` initializes with three accounts:
 - `updateBalance(id: string, balance: number): Account | undefined` — Validates a non-negative safe-integer `balance`, updates the account if it exists and returns a copy, or returns `undefined` if the account does not exist.
 - `reset(initialAccounts?: readonly Account[]): void` — Resets stored accounts back to the initial development accounts.
 
+## Transfer Business Logic
+
+### Transfer Types (`src/types/transfer.ts`)
+
+```ts
+export interface TransferRequest {
+  from_account: string;
+  to_account: string;
+  amount: number;
+  idempotency_key: string;
+}
+
+export interface TransferResult {
+  from_account: string;
+  to_account: string;
+  amount: number;
+  sender_balance: number;
+  receiver_balance: number;
+}
+```
+
+### `TransferService` (`src/services/transfer.service.ts`)
+
+`TransferService` accepts an `AccountRepository` instance via constructor injection and exposes `transfer(request: TransferRequest): TransferResult`.
+
+#### Validation Rules
+
+All validations and balance calculations are performed before modifying either account; invalid requests throw a `TransferError` with a descriptive `code` and `message`:
+
+- **Amount validation:** `amount` must be a positive safe integer (`> 0` and `Number.isSafeInteger(amount)`).
+- **Account validation:** `from_account` and `to_account` must be distinct accounts, and both must exist in the repository.
+- **Balance validation:** Sender must have `balance >= amount` (no overdrafts), and the receiver's resulting balance must not exceed `Number.MAX_SAFE_INTEGER`.
+
+#### Current Intermediate Behavior & Limitations
+
+- Once all validations succeed, `TransferService` computes both new balances and updates them sequentially through `AccountRepository.updateBalance`.
+- `idempotency_key` is present on `TransferRequest` for future use, but idempotency behavior is not implemented yet.
+- The dedicated atomic repository update operation and the `POST /transfer` HTTP endpoint are not implemented yet.
+
 ## Available Endpoints
 
-> **Note:** Money transfer functionality (`POST /transfer`, transaction logic, and idempotency) has not been implemented yet.
+> **Note:** `POST /transfer` has not been exposed as an HTTP endpoint yet.
 
 ### `GET /health`
 
