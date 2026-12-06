@@ -1,11 +1,13 @@
 import request from "supertest";
 import app from "../src/app";
 import { accountRepository } from "../src/repositories/account.repository";
+import { idempotencyRepository } from "../src/repositories/idempotency.repository";
 import { transferService } from "../src/services/transfer.service";
 
 describe("POST /transfer", () => {
   beforeEach(() => {
     accountRepository.reset();
+    idempotencyRepository.reset();
   });
 
   afterEach(() => {
@@ -235,6 +237,132 @@ describe("POST /transfer", () => {
 
       expect(response.status).toBe(500);
       expect(response.body).toEqual({ error: "Internal server error." });
+    });
+  });
+
+  describe("idempotency", () => {
+    it("returns the original TransferResult on exact retry and only debits/credits once", async () => {
+      const payload = {
+        from_account: "account-1",
+        to_account: "account-2",
+        amount: 15000,
+        idempotency_key: "http-idem-1",
+      };
+
+      const first = await request(app).post("/transfer").send(payload);
+      const second = await request(app).post("/transfer").send(payload);
+
+      expect(first.status).toBe(200);
+      expect(second.status).toBe(200);
+      expect(second.body).toEqual(first.body);
+      expect(first.body).toEqual({
+        from_account: "account-1",
+        to_account: "account-2",
+        amount: 15000,
+        sender_balance: 85000,
+        receiver_balance: 65000,
+      });
+      expect(accountRepository.findById("account-1")?.balance).toBe(85000);
+      expect(accountRepository.findById("account-2")?.balance).toBe(65000);
+    });
+
+    it("returns 409 Conflict when reusing an idempotency key with different parameters and transfers no extra money", async () => {
+      const original = await request(app).post("/transfer").send({
+        from_account: "account-1",
+        to_account: "account-2",
+        amount: 15000,
+        idempotency_key: "http-idem-conflict",
+      });
+      expect(original.status).toBe(200);
+
+      const conflictingPayloads = [
+        {
+          from_account: "account-1",
+          to_account: "account-2",
+          amount: 20000,
+          idempotency_key: "http-idem-conflict",
+        },
+        {
+          from_account: "account-3",
+          to_account: "account-2",
+          amount: 15000,
+          idempotency_key: "http-idem-conflict",
+        },
+        {
+          from_account: "account-1",
+          to_account: "account-3",
+          amount: 15000,
+          idempotency_key: "http-idem-conflict",
+        },
+      ];
+
+      for (const payload of conflictingPayloads) {
+        const response = await request(app).post("/transfer").send(payload);
+        expect(response.status).toBe(409);
+        expect(response.body).toEqual({
+          error: "Idempotency key already used with a different request",
+        });
+      }
+
+      expect(accountRepository.findById("account-1")?.balance).toBe(85000);
+      expect(accountRepository.findById("account-2")?.balance).toBe(65000);
+      expect(accountRepository.findById("account-3")?.balance).toBe(0);
+    });
+
+    it("does not cache failed transfers and allows a corrected request with the same key to succeed", async () => {
+      const failed = await request(app).post("/transfer").send({
+        from_account: "account-1",
+        to_account: "account-2",
+        amount: 500000,
+        idempotency_key: "http-idem-retry",
+      });
+
+      expect(failed.status).toBe(409);
+      expect(failed.body).toEqual({ error: "Insufficient funds." });
+
+      const retried = await request(app).post("/transfer").send({
+        from_account: "account-1",
+        to_account: "account-2",
+        amount: 10000,
+        idempotency_key: "http-idem-retry",
+      });
+
+      expect(retried.status).toBe(200);
+      expect(retried.body).toEqual({
+        from_account: "account-1",
+        to_account: "account-2",
+        amount: 10000,
+        sender_balance: 90000,
+        receiver_balance: 60000,
+      });
+      expect(accountRepository.findById("account-1")?.balance).toBe(90000);
+      expect(accountRepository.findById("account-2")?.balance).toBe(60000);
+    });
+
+    it("treats identical transfers with different idempotency keys as separate transfers", async () => {
+      const first = await request(app).post("/transfer").send({
+        from_account: "account-1",
+        to_account: "account-2",
+        amount: 10000,
+        idempotency_key: "http-idem-sep-1",
+      });
+      const second = await request(app).post("/transfer").send({
+        from_account: "account-1",
+        to_account: "account-2",
+        amount: 10000,
+        idempotency_key: "http-idem-sep-2",
+      });
+
+      expect(first.status).toBe(200);
+      expect(first.body.sender_balance).toBe(90000);
+      expect(first.body.receiver_balance).toBe(60000);
+
+      expect(second.status).toBe(200);
+      expect(second.body.sender_balance).toBe(80000);
+      expect(second.body.receiver_balance).toBe(70000);
+
+      expect(accountRepository.findById("account-1")?.balance).toBe(80000);
+      expect(accountRepository.findById("account-2")?.balance).toBe(70000);
     });
   });
 

@@ -2,7 +2,7 @@
 
 A REST API for wallet-to-wallet transfers built with Node.js, TypeScript, and Express.
 
-Currently, the project includes the Express application scaffold, TypeScript configuration, Jest/Supertest setup, a health-check endpoint (`GET /health`), an in-memory account model and repository with atomic synchronous transfers (`AccountRepository.transferBalance`), an account lookup endpoint (`GET /accounts/:id`), and the `POST /transfer` endpoint backed by `TransferService`. Idempotency caching has not been implemented yet.
+Currently, the project includes the Express application scaffold, TypeScript configuration, Jest/Supertest setup, a health-check endpoint (`GET /health`), an in-memory account model and repository with atomic synchronous transfers (`AccountRepository.transferBalance`), an account lookup endpoint (`GET /accounts/:id`), and an idempotent `POST /transfer` endpoint backed by `TransferService` and `IdempotencyRepository`.
 
 ## Technology Stack
 
@@ -84,19 +84,21 @@ src/
     transfer.controller.ts      # HTTP handler for POST /transfer
   repositories/
     account.repository.ts       # In-memory Map-based AccountRepository
+    idempotency.repository.ts   # In-memory Map-based IdempotencyRepository
   routes/
     account.routes.ts           # Account route definitions (/accounts)
     index.ts                    # Root router (/health, /accounts, /transfer)
     transfer.routes.ts          # Transfer route definitions (/transfer)
   services/
-    transfer.service.ts         # Transfer business rules and balance update orchestration
+    transfer.service.ts         # Transfer business rules, idempotency, and orchestration
   types/
     account.ts                  # Account interface definition
-    transfer.ts                 # TransferRequest and TransferResult interfaces
+    transfer.ts                 # Transfer types and TransferError / IdempotencyConflictError
 tests/
   account.repository.test.ts    # AccountRepository unit tests
   account.routes.test.ts        # Account endpoint integration tests
   app.test.ts                   # Health-check integration tests
+  idempotency.repository.test.ts # IdempotencyRepository unit tests
   transfer.routes.test.ts       # POST /transfer integration tests
   transfer.service.test.ts      # TransferService unit tests
 .gitignore
@@ -180,24 +182,38 @@ export interface TransferResult {
 
 ### `TransferService` (`src/services/transfer.service.ts`)
 
-`TransferService` accepts an `AccountRepository` instance via constructor injection and exposes `transfer(request: TransferRequest): TransferResult`, delegating the atomic validation and balance update to `accountRepository.transferBalance(...)`.
+`TransferService` accepts `AccountRepository` and `IdempotencyRepository` via constructor injection and exposes `transfer(request: TransferRequest): TransferResult`.
 
 #### Validation Rules
 
-All validations and balance calculations are performed before modifying either account; invalid requests throw a `TransferError` with a descriptive `code` and `message`:
+All validations and balance calculations are performed before modifying either account; invalid requests throw a `TransferError` (or `IdempotencyConflictError` on parameter mismatch) with a descriptive `code` and `message`:
 
+- **Idempotency key validation:** `idempotency_key` must be a non-empty string.
 - **Amount validation:** `amount` must be a positive safe integer (`> 0` and `Number.isSafeInteger(amount)`).
 - **Account validation:** `from_account` and `to_account` must be distinct accounts, and both must exist in the repository.
 - **Balance validation:** Sender must have `balance >= amount` (no overdrafts), and the receiver's resulting balance must not exceed `Number.MAX_SAFE_INTEGER`.
 
-#### Current Behavior & Limitations
+### Idempotency (`src/repositories/idempotency.repository.ts`)
 
-- Balance updates are performed atomically in memory via `AccountRepository.transferBalance` (synchronous and process-local; not a database or distributed transaction).
-- `idempotency_key` is required in `POST /transfer` requests and present on `TransferRequest`, but idempotency caching/deduplication is **not implemented yet**.
+#### What Idempotency Means & Why It Matters
+
+Idempotency means that submitting the exact same transfer request multiple times with the same `idempotency_key` has the same effect as submitting it once. If a network timeout or client retry causes `POST /transfer` to be sent again, the server returns the original successful result instead of debiting the sender a second time.
+
+#### How Idempotency Keys Are Stored & Handled
+
+`IdempotencyRepository` stores completed transfers in a private in-memory `Map<string, IdempotencyRecord>` keyed by `idempotency_key`. Each record stores `idempotency_key`, the original request parameters (`from_account`, `to_account`, `amount`), and the original `TransferResult` (using defensive copies).
+
+- **New key:** Executes `accountRepository.transferBalance(...)`, saves the successful result under `idempotency_key`, and returns the `TransferResult`.
+- **Existing key with identical request (`from_account`, `to_account`, and `amount` match):** Immediately returns the cached `TransferResult` without running another transfer.
+- **Existing key with different parameters:** Throws `IdempotencyConflictError`, which the controller maps to HTTP `409 Conflict` with `{ "error": "Idempotency key already used with a different request" }` without modifying balances.
+- **Failed transfers:** Validation errors, missing accounts, and insufficient-funds failures are **never cached**, leaving the `idempotency_key` available so a client can fix and retry the request.
+
+#### Scope & Limitations
+
+- The idempotency check, atomic balance update, and result caching execute synchronously inside a single Node.js process with no `await` points between them.
+- Because both `AccountRepository` and `IdempotencyRepository` are in-memory `Map` stores, all balances and idempotency records are lost when the application restarts, and idempotency is **not** distributed across multiple server instances or processes.
 
 ## Available Endpoints
-
-> **Note:** `POST /transfer` uses atomic synchronous in-memory balance updates, but idempotency caching is not implemented yet.
 
 ### `GET /health`
 
@@ -240,9 +256,7 @@ Retrieve a single account by its ID.
 
 ### `POST /transfer`
 
-Execute a wallet-to-wallet transfer between two accounts.
-
-> **Note:** Idempotency caching is not implemented yet. Duplicate requests with the same `idempotency_key` will currently be processed again rather than returning a cached result.
+Execute an idempotent wallet-to-wallet transfer between two accounts.
 
 #### Request Body (`application/json`)
 
@@ -251,7 +265,7 @@ All fields are required:
 - `from_account` *(non-empty string)* — Sender account ID.
 - `to_account` *(non-empty string)* — Receiver account ID (must differ from `from_account`).
 - `amount` *(positive safe integer)* — Amount to transfer in integer currency units.
-- `idempotency_key` *(non-empty string)* — Client-supplied key reserved for idempotency in a later goal.
+- `idempotency_key` *(non-empty string)* — Client-supplied unique key used to deduplicate retries in memory.
 
 **Request Example:**
 
@@ -293,13 +307,31 @@ All fields are required:
 | `200 OK` | Transfer succeeded |
 | `400 Bad Request` | Invalid JSON/request body, missing/invalid fields, invalid amount, same sender and receiver, or receiver balance overflow |
 | `404 Not Found` | Sender or receiver account not found |
-| `409 Conflict` | Insufficient funds in sender account |
+| `409 Conflict` | Insufficient funds in sender account, or `idempotency_key` reused with different parameters |
 | `500 Internal Server Error` | Unexpected server error |
 
-#### Example `curl` Command
+#### Example `curl` Commands
+
+Submit a transfer:
 
 ```bash
 curl -X POST http://localhost:3000/transfer \
   -H "Content-Type: application/json" \
   -d '{"from_account":"account-1","to_account":"account-2","amount":25000,"idempotency_key":"tx-001"}'
+```
+
+Retry the same request safely (returns the cached result without transferring again):
+
+```bash
+curl -X POST http://localhost:3000/transfer \
+  -H "Content-Type: application/json" \
+  -d '{"from_account":"account-1","to_account":"account-2","amount":25000,"idempotency_key":"tx-001"}'
+```
+
+Reuse the same `idempotency_key` with different parameters (returns `409 Conflict`):
+
+```bash
+curl -X POST http://localhost:3000/transfer \
+  -H "Content-Type: application/json" \
+  -d '{"from_account":"account-1","to_account":"account-2","amount":10000,"idempotency_key":"tx-001"}'
 ```

@@ -21,11 +21,13 @@ export interface TransferResult {
 
 export type TransferErrorCode =
   | "INVALID_AMOUNT"
+  | "INVALID_IDEMPOTENCY_KEY"
   | "SAME_ACCOUNT"
   | "SENDER_NOT_FOUND"
   | "RECEIVER_NOT_FOUND"
   | "INSUFFICIENT_FUNDS"
-  | "BALANCE_OVERFLOW";
+  | "BALANCE_OVERFLOW"
+  | "IDEMPOTENCY_CONFLICT";
 
 /**
  * Domain error thrown when transfer validation or execution fails.
@@ -37,5 +39,17 @@ export class TransferError extends Error {
     super(message);
     this.name = "TransferError";
     this.code = code;
+  }
+}
+
+/**
+ * Error thrown when an idempotency key is reused with different transfer parameters.
+ */
+export class IdempotencyConflictError extends TransferError {
+  constructor(
+    message = "Idempotency key already used with a different request"
+  ) {
+    super("IDEMPOTENCY_CONFLICT", message);
+    this.name = "IdempotencyConflictError";
   }
 }

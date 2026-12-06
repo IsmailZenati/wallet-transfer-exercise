@@ -1,8 +1,14 @@
 import { AccountRepository } from "../src/repositories/account.repository";
-import { TransferError, TransferService } from "../src/services/transfer.service";
+import { IdempotencyRepository } from "../src/repositories/idempotency.repository";
+import {
+  IdempotencyConflictError,
+  TransferError,
+  TransferService,
+} from "../src/services/transfer.service";
 
 describe("TransferService", () => {
   let repository: AccountRepository;
+  let idempotencyRepository: IdempotencyRepository;
   let transferService: TransferService;
 
   beforeEach(() => {
@@ -11,7 +17,8 @@ describe("TransferService", () => {
       { id: "account-2", balance: 50000 },
       { id: "account-3", balance: 0 },
     ]);
-    transferService = new TransferService(repository);
+    idempotencyRepository = new IdempotencyRepository();
+    transferService = new TransferService(repository, idempotencyRepository);
   });
 
   afterEach(() => {
@@ -186,7 +193,10 @@ describe("TransferService", () => {
         { id: "sender", balance: 100 },
         { id: "receiver", balance: Number.MAX_SAFE_INTEGER - 50 },
       ]);
-      const service = new TransferService(overflowRepo);
+      const service = new TransferService(
+        overflowRepo,
+        new IdempotencyRepository()
+      );
 
       expect(() =>
         service.transfer({
@@ -201,6 +211,117 @@ describe("TransferService", () => {
       expect(overflowRepo.findById("receiver")?.balance).toBe(
         Number.MAX_SAFE_INTEGER - 50
       );
+    });
+  });
+
+  describe("idempotency", () => {
+    it("rejects empty idempotency keys without executing a transfer", () => {
+      const spy = jest.spyOn(repository, "transferBalance");
+
+      expect(() =>
+        transferService.transfer({
+          from_account: "account-1",
+          to_account: "account-2",
+          amount: 1000,
+          idempotency_key: "   ",
+        })
+      ).toThrow("Idempotency key must be a non-empty string.");
+
+      expect(spy).not.toHaveBeenCalled();
+    });
+
+    it("returns the cached result on duplicate identical requests without executing another transfer", () => {
+      const spy = jest.spyOn(repository, "transferBalance");
+
+      const first = transferService.transfer({
+        from_account: "account-1",
+        to_account: "account-2",
+        amount: 10000,
+        idempotency_key: "idem-same-1",
+      });
+      const second = transferService.transfer({
+        from_account: "account-1",
+        to_account: "account-2",
+        amount: 10000,
+        idempotency_key: "idem-same-1",
+      });
+
+      expect(second).toEqual(first);
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(repository.findById("account-1")?.balance).toBe(90000);
+      expect(repository.findById("account-2")?.balance).toBe(60000);
+    });
+
+    it("throws IdempotencyConflictError when reusing a key with different parameters", () => {
+      transferService.transfer({
+        from_account: "account-1",
+        to_account: "account-2",
+        amount: 10000,
+        idempotency_key: "idem-conflict-1",
+      });
+
+      const spy = jest.spyOn(repository, "transferBalance");
+
+      expect(() =>
+        transferService.transfer({
+          from_account: "account-1",
+          to_account: "account-2",
+          amount: 20000,
+          idempotency_key: "idem-conflict-1",
+        })
+      ).toThrow(IdempotencyConflictError);
+
+      expect(spy).not.toHaveBeenCalled();
+      expect(repository.findById("account-1")?.balance).toBe(90000);
+      expect(repository.findById("account-2")?.balance).toBe(60000);
+    });
+
+    it("does not cache failed transfers so the same key can succeed when retried validly", () => {
+      expect(() =>
+        transferService.transfer({
+          from_account: "account-1",
+          to_account: "account-2",
+          amount: 200000,
+          idempotency_key: "idem-retry-1",
+        })
+      ).toThrow("Insufficient funds.");
+
+      expect(idempotencyRepository.findByKey("idem-retry-1")).toBeUndefined();
+
+      const result = transferService.transfer({
+        from_account: "account-1",
+        to_account: "account-2",
+        amount: 10000,
+        idempotency_key: "idem-retry-1",
+      });
+
+      expect(result).toEqual({
+        from_account: "account-1",
+        to_account: "account-2",
+        amount: 10000,
+        sender_balance: 90000,
+        receiver_balance: 60000,
+      });
+    });
+
+    it("processes identical transfer parameters separately when given different idempotency keys", () => {
+      const first = transferService.transfer({
+        from_account: "account-1",
+        to_account: "account-2",
+        amount: 10000,
+        idempotency_key: "idem-a",
+      });
+      const second = transferService.transfer({
+        from_account: "account-1",
+        to_account: "account-2",
+        amount: 10000,
+        idempotency_key: "idem-b",
+      });
+
+      expect(first.sender_balance).toBe(90000);
+      expect(second.sender_balance).toBe(80000);
+      expect(repository.findById("account-1")?.balance).toBe(80000);
+      expect(repository.findById("account-2")?.balance).toBe(70000);
     });
   });
 });

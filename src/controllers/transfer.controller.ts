@@ -7,11 +7,13 @@ import {
 
 const ERROR_STATUS_MAP: Record<TransferErrorCode, number> = {
   INVALID_AMOUNT: 400,
+  INVALID_IDEMPOTENCY_KEY: 400,
   SAME_ACCOUNT: 400,
   BALANCE_OVERFLOW: 400,
   SENDER_NOT_FOUND: 404,
   RECEIVER_NOT_FOUND: 404,
   INSUFFICIENT_FUNDS: 409,
+  IDEMPOTENCY_CONFLICT: 409,
 };
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
