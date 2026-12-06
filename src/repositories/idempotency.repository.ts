@@ -52,7 +52,10 @@ export class IdempotencyRepository {
     request: IdempotencyRequestSnapshot,
     result: TransferResult
   ): IdempotencyRecord {
-    if (!idempotencyKey || idempotencyKey.trim().length === 0) {
+    if (
+      typeof idempotencyKey !== "string" ||
+      idempotencyKey.trim().length === 0
+    ) {
       throw new Error("Idempotency key must be a non-empty string.");
     }
 

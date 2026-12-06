@@ -60,7 +60,7 @@ export class AccountRepository {
    * Create a new account after validating its ID and initial balance.
    */
   create(account: Account): Account {
-    if (!account.id || account.id.trim().length === 0) {
+    if (typeof account.id !== "string" || account.id.trim().length === 0) {
       throw new Error("Account ID must be a non-empty string.");
     }
 

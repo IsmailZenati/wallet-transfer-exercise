@@ -73,7 +73,9 @@ Run TypeScript type checking without emitting build artifacts (`tsc --noEmit`):
 npm run typecheck
 ```
 
-## Project Structure
+## Architecture & Project Structure
+
+The project follows a layered structure separating HTTP transport (`routes/`, `controllers/`), domain business logic (`services/`), and in-memory state (`repositories/`), with shared data and error types in `types/`. Application setup (`src/app.ts`) is separate from server startup (`src/server.ts`) so Supertest can test the Express app without binding a port.
 
 ```text
 src/
@@ -310,7 +312,9 @@ All fields are required:
 | `409 Conflict` | Insufficient funds in sender account, or `idempotency_key` reused with different parameters |
 | `500 Internal Server Error` | Unexpected server error |
 
-#### Example `curl` Commands
+#### Example `curl` Commands (Bash / `curl.exe`)
+
+> **Windows PowerShell note:** In Windows PowerShell, `curl` is an alias for `Invoke-WebRequest`. Use `curl.exe` on Windows or use the PowerShell examples in the next section.
 
 Submit a transfer:
 
@@ -334,4 +338,67 @@ Reuse the same `idempotency_key` with different parameters (returns `409 Conflic
 curl -X POST http://localhost:3000/transfer \
   -H "Content-Type: application/json" \
   -d '{"from_account":"account-1","to_account":"account-2","amount":10000,"idempotency_key":"tx-001"}'
+```
+
+## Manual API Testing (PowerShell)
+
+1. **Start the server** (in one PowerShell terminal):
+
+```powershell
+npm run dev
+```
+
+2. **Check the health endpoint** (in a second PowerShell terminal):
+
+```powershell
+Invoke-RestMethod -Uri "http://localhost:3000/health" -Method Get
+```
+
+3. **Fetch an account:**
+
+```powershell
+Invoke-RestMethod -Uri "http://localhost:3000/accounts/account-1" -Method Get
+```
+
+4. **Send a transfer:**
+
+```powershell
+$body = @{
+  from_account    = "account-1"
+  to_account      = "account-2"
+  amount          = 25000
+  idempotency_key = "tx-001"
+} | ConvertTo-Json
+
+Invoke-RestMethod -Uri "http://localhost:3000/transfer" -Method Post -ContentType "application/json" -Body $body
+```
+
+5. **Retry the exact same transfer with the same `idempotency_key`** (returns the cached result without debiting again):
+
+```powershell
+Invoke-RestMethod -Uri "http://localhost:3000/transfer" -Method Post -ContentType "application/json" -Body $body
+```
+
+6. **Test a conflicting `idempotency_key`** (returns HTTP `409 Conflict`):
+
+```powershell
+$conflictBody = @{
+  from_account    = "account-1"
+  to_account      = "account-2"
+  amount          = 10000
+  idempotency_key = "tx-001"
+} | ConvertTo-Json
+
+try {
+  Invoke-RestMethod -Uri "http://localhost:3000/transfer" -Method Post -ContentType "application/json" -Body $conflictBody
+} catch {
+  [int]$_.Exception.Response.StatusCode
+  $_.ErrorDetails.Message
+}
+```
+
+7. **Verify `account-1` was debited only once** (balance should be `75000`):
+
+```powershell
+Invoke-RestMethod -Uri "http://localhost:3000/accounts/account-1" -Method Get
 ```
