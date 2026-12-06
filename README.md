@@ -2,7 +2,7 @@
 
 A REST API for wallet-to-wallet transfers built with Node.js, TypeScript, and Express.
 
-Currently, the project includes the Express application scaffold, TypeScript configuration, Jest/Supertest setup, a health-check endpoint (`GET /health`), and an in-memory account model and repository. No account HTTP endpoints or transfer functionality have been implemented yet.
+Currently, the project includes the Express application scaffold, TypeScript configuration, Jest/Supertest setup, a health-check endpoint (`GET /health`), an in-memory account model and repository, and an account lookup endpoint (`GET /accounts/:id`). Transfer functionality has not been implemented yet.
 
 ## Technology Stack
 
@@ -79,15 +79,19 @@ npm run typecheck
 src/
   app.ts                        # Express application setup and middleware
   server.ts                     # HTTP server entry point (uses PORT env var, defaults to 3000)
+  controllers/
+    account.controller.ts       # HTTP handlers for account endpoints
   repositories/
     account.repository.ts       # In-memory Map-based AccountRepository
   routes/
-    index.ts                    # Route definitions
+    account.routes.ts           # Account route definitions (/accounts)
+    index.ts                    # Root router (/health and /accounts)
   types/
     account.ts                  # Account interface definition
 tests/
   account.repository.test.ts    # AccountRepository unit tests
-  app.test.ts                   # Supertest integration tests
+  account.routes.test.ts        # Account endpoint integration tests
+  app.test.ts                   # Health-check integration tests
 .gitignore
 jest.config.ts                  # Jest and ts-jest configuration
 package.json
@@ -132,10 +136,11 @@ By default, `AccountRepository` initializes with three accounts:
 - `findAll(): Account[]` — Returns an array of independent copies of all stored accounts.
 - `create(account: Account): Account` — Validates a non-empty unique `id` and non-negative safe-integer `balance`, stores a copy, and returns a copy.
 - `updateBalance(id: string, balance: number): Account | undefined` — Validates a non-negative safe-integer `balance`, updates the account if it exists and returns a copy, or returns `undefined` if the account does not exist.
+- `reset(initialAccounts?: readonly Account[]): void` — Resets stored accounts back to the initial development accounts.
 
 ## Available Endpoints
 
-> **Note:** Only the health-check endpoint is currently exposed. Account HTTP endpoints and transfer endpoints have not been implemented yet.
+> **Note:** Money transfer functionality (`POST /transfer`, transaction logic, and idempotency) has not been implemented yet.
 
 ### `GET /health`
 
@@ -146,5 +151,32 @@ Health-check endpoint to verify the service is running.
 ```json
 {
   "status": "ok"
+}
+```
+
+### `GET /accounts/:id`
+
+Retrieve a single account by its ID.
+
+#### URL Parameters
+
+- `id` *(required)* — Unique identifier of the account to retrieve.
+
+#### Responses
+
+- **Account Found (`200 OK`):**
+
+```json
+{
+  "id": "account-1",
+  "balance": 100000
+}
+```
+
+- **Account Not Found (`404 Not Found`):**
+
+```json
+{
+  "error": "Account not found"
 }
 ```

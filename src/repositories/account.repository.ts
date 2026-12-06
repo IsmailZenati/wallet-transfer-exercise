@@ -27,6 +27,14 @@ export class AccountRepository {
   private readonly accounts: Map<string, Account> = new Map();
 
   constructor(initialAccounts: readonly Account[] = DEFAULT_INITIAL_ACCOUNTS) {
+    this.reset(initialAccounts);
+  }
+
+  /**
+   * Reset stored accounts back to the initial accounts.
+   */
+  reset(initialAccounts: readonly Account[] = DEFAULT_INITIAL_ACCOUNTS): void {
+    this.accounts.clear();
     for (const account of initialAccounts) {
       this.create(account);
     }
