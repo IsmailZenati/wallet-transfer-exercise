@@ -2,7 +2,7 @@
 
 A REST API for wallet-to-wallet transfers built with Node.js, TypeScript, and Express.
 
-Currently, the project includes the Express application scaffold, TypeScript configuration, Jest/Supertest setup, a health-check endpoint (`GET /health`), an in-memory account model and repository, an account lookup endpoint (`GET /accounts/:id`), and the core transfer service business logic. The `POST /transfer` HTTP endpoint, idempotency handling, and the dedicated atomic repository update operation have not been implemented yet.
+Currently, the project includes the Express application scaffold, TypeScript configuration, Jest/Supertest setup, a health-check endpoint (`GET /health`), an in-memory account model and repository, an account lookup endpoint (`GET /accounts/:id`), and the `POST /transfer` endpoint backed by `TransferService`. Idempotency caching and the final atomic repository operation have not been implemented yet.
 
 ## Technology Stack
 
@@ -81,11 +81,13 @@ src/
   server.ts                     # HTTP server entry point (uses PORT env var, defaults to 3000)
   controllers/
     account.controller.ts       # HTTP handlers for account endpoints
+    transfer.controller.ts      # HTTP handler for POST /transfer
   repositories/
     account.repository.ts       # In-memory Map-based AccountRepository
   routes/
     account.routes.ts           # Account route definitions (/accounts)
-    index.ts                    # Root router (/health and /accounts)
+    index.ts                    # Root router (/health, /accounts, /transfer)
+    transfer.routes.ts          # Transfer route definitions (/transfer)
   services/
     transfer.service.ts         # Transfer business rules and balance update orchestration
   types/
@@ -95,6 +97,7 @@ tests/
   account.repository.test.ts    # AccountRepository unit tests
   account.routes.test.ts        # Account endpoint integration tests
   app.test.ts                   # Health-check integration tests
+  transfer.routes.test.ts       # POST /transfer integration tests
   transfer.service.test.ts      # TransferService unit tests
 .gitignore
 jest.config.ts                  # Jest and ts-jest configuration
@@ -178,12 +181,12 @@ All validations and balance calculations are performed before modifying either a
 #### Current Intermediate Behavior & Limitations
 
 - Once all validations succeed, `TransferService` computes both new balances and updates them sequentially through `AccountRepository.updateBalance`.
-- `idempotency_key` is present on `TransferRequest` for future use, but idempotency behavior is not implemented yet.
-- The dedicated atomic repository update operation and the `POST /transfer` HTTP endpoint are not implemented yet.
+- `idempotency_key` is required in `POST /transfer` requests and present on `TransferRequest`, but idempotency caching/deduplication is **not implemented yet**.
+- Atomic repository updates are **not implemented yet**; the current transfer implementation is an intermediate version.
 
 ## Available Endpoints
 
-> **Note:** `POST /transfer` has not been exposed as an HTTP endpoint yet.
+> **Note:** The `POST /transfer` endpoint currently runs an intermediate transfer implementation without idempotency caching or atomic repository updates.
 
 ### `GET /health`
 
@@ -222,4 +225,70 @@ Retrieve a single account by its ID.
 {
   "error": "Account not found"
 }
+```
+
+### `POST /transfer`
+
+Execute a wallet-to-wallet transfer between two accounts.
+
+> **Intermediate Implementation Note:** Idempotency caching and atomic repository updates are not implemented yet. Duplicate requests with the same `idempotency_key` will currently be processed again rather than returning a cached result.
+
+#### Request Body (`application/json`)
+
+All fields are required:
+
+- `from_account` *(non-empty string)* — Sender account ID.
+- `to_account` *(non-empty string)* — Receiver account ID (must differ from `from_account`).
+- `amount` *(positive safe integer)* — Amount to transfer in integer currency units.
+- `idempotency_key` *(non-empty string)* — Client-supplied key reserved for idempotency in a later goal.
+
+**Request Example:**
+
+```json
+{
+  "from_account": "account-1",
+  "to_account": "account-2",
+  "amount": 25000,
+  "idempotency_key": "tx-001"
+}
+```
+
+#### Responses
+
+- **Transfer Succeeded (`200 OK`):**
+
+```json
+{
+  "from_account": "account-1",
+  "to_account": "account-2",
+  "amount": 25000,
+  "sender_balance": 75000,
+  "receiver_balance": 75000
+}
+```
+
+- **Error Response (`400`, `404`, `409`, or `500`):**
+
+```json
+{
+  "error": "Insufficient funds."
+}
+```
+
+#### HTTP Status Codes
+
+| Status Code | Meaning |
+| --- | --- |
+| `200 OK` | Transfer succeeded |
+| `400 Bad Request` | Invalid JSON/request body, missing/invalid fields, invalid amount, same sender and receiver, or receiver balance overflow |
+| `404 Not Found` | Sender or receiver account not found |
+| `409 Conflict` | Insufficient funds in sender account |
+| `500 Internal Server Error` | Unexpected server error |
+
+#### Example `curl` Command
+
+```bash
+curl -X POST http://localhost:3000/transfer \
+  -H "Content-Type: application/json" \
+  -d '{"from_account":"account-1","to_account":"account-2","amount":25000,"idempotency_key":"tx-001"}'
 ```

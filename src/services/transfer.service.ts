@@ -1,4 +1,7 @@
-import { AccountRepository } from "../repositories/account.repository";
+import {
+  accountRepository,
+  AccountRepository,
+} from "../repositories/account.repository";
 import { TransferRequest, TransferResult } from "../types/transfer";
 
 export type TransferErrorCode =
@@ -96,3 +99,5 @@ export class TransferService {
     };
   }
 }
+
+export const transferService = new TransferService(accountRepository);
