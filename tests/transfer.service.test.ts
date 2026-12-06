@@ -14,6 +14,10 @@ describe("TransferService", () => {
     transferService = new TransferService(repository);
   });
 
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
   describe("successful transfers", () => {
     it("transfers 10000 units from account-1 to account-2 and updates both balances", () => {
       const result = transferService.transfer({
@@ -32,6 +36,28 @@ describe("TransferService", () => {
       });
       expect(repository.findById("account-1")?.balance).toBe(90000);
       expect(repository.findById("account-2")?.balance).toBe(60000);
+    });
+
+    it("delegates the balance update to repository.transferBalance without calling updateBalance", () => {
+      const transferBalanceSpy = jest.spyOn(repository, "transferBalance");
+      const updateBalanceSpy = jest.spyOn(repository, "updateBalance");
+
+      const result = transferService.transfer({
+        from_account: "account-1",
+        to_account: "account-2",
+        amount: 10000,
+        idempotency_key: "key-delegate",
+      });
+
+      expect(transferBalanceSpy).toHaveBeenCalledTimes(1);
+      expect(transferBalanceSpy).toHaveBeenCalledWith(
+        "account-1",
+        "account-2",
+        10000
+      );
+      expect(updateBalanceSpy).not.toHaveBeenCalled();
+      expect(result.sender_balance).toBe(90000);
+      expect(result.receiver_balance).toBe(60000);
     });
   });
 

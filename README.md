@@ -2,7 +2,7 @@
 
 A REST API for wallet-to-wallet transfers built with Node.js, TypeScript, and Express.
 
-Currently, the project includes the Express application scaffold, TypeScript configuration, Jest/Supertest setup, a health-check endpoint (`GET /health`), an in-memory account model and repository, an account lookup endpoint (`GET /accounts/:id`), and the `POST /transfer` endpoint backed by `TransferService`. Idempotency caching and the final atomic repository operation have not been implemented yet.
+Currently, the project includes the Express application scaffold, TypeScript configuration, Jest/Supertest setup, a health-check endpoint (`GET /health`), an in-memory account model and repository with atomic synchronous transfers (`AccountRepository.transferBalance`), an account lookup endpoint (`GET /accounts/:id`), and the `POST /transfer` endpoint backed by `TransferService`. Idempotency caching has not been implemented yet.
 
 ## Technology Stack
 
@@ -143,7 +143,19 @@ By default, `AccountRepository` initializes with three accounts:
 - `findAll(): Account[]` — Returns an array of independent copies of all stored accounts.
 - `create(account: Account): Account` — Validates a non-empty unique `id` and non-negative safe-integer `balance`, stores a copy, and returns a copy.
 - `updateBalance(id: string, balance: number): Account | undefined` — Validates a non-negative safe-integer `balance`, updates the account if it exists and returns a copy, or returns `undefined` if the account does not exist.
+- `transferBalance(fromAccountId: string, toAccountId: string, amount: number): TransferResult` — Atomically validates and executes an in-memory transfer between two accounts in one synchronous operation.
 - `reset(initialAccounts?: readonly Account[]): void` — Resets stored accounts back to the initial development accounts.
+
+#### Atomic In-Memory Transfer (`transferBalance`)
+
+`AccountRepository.transferBalance` prevents partial transfers in the in-memory store by performing every check and calculation before mutating either account:
+
+1. Validates `amount` is a positive safe integer and `fromAccountId !== toAccountId`.
+2. Retrieves both accounts from the internal `Map` and verifies both exist.
+3. Checks sufficient funds (`sender.balance >= amount`) and calculates both resulting balances, verifying both remain non-negative safe integers (preventing overdrafts and overflow).
+4. Only after every validation succeeds, writes both updated `Account` entries synchronously into the `Map` in one operation without `await` points or intermediate exposed state.
+
+> **Scope & Limitations:** Because storage is an in-memory JavaScript `Map`, `transferBalance` provides **synchronous, process-local** atomicity only. It is **not** a database transaction or distributed transaction and does not persist across restarts or coordinate across multiple processes.
 
 ## Transfer Business Logic
 
@@ -168,7 +180,7 @@ export interface TransferResult {
 
 ### `TransferService` (`src/services/transfer.service.ts`)
 
-`TransferService` accepts an `AccountRepository` instance via constructor injection and exposes `transfer(request: TransferRequest): TransferResult`.
+`TransferService` accepts an `AccountRepository` instance via constructor injection and exposes `transfer(request: TransferRequest): TransferResult`, delegating the atomic validation and balance update to `accountRepository.transferBalance(...)`.
 
 #### Validation Rules
 
@@ -178,15 +190,14 @@ All validations and balance calculations are performed before modifying either a
 - **Account validation:** `from_account` and `to_account` must be distinct accounts, and both must exist in the repository.
 - **Balance validation:** Sender must have `balance >= amount` (no overdrafts), and the receiver's resulting balance must not exceed `Number.MAX_SAFE_INTEGER`.
 
-#### Current Intermediate Behavior & Limitations
+#### Current Behavior & Limitations
 
-- Once all validations succeed, `TransferService` computes both new balances and updates them sequentially through `AccountRepository.updateBalance`.
+- Balance updates are performed atomically in memory via `AccountRepository.transferBalance` (synchronous and process-local; not a database or distributed transaction).
 - `idempotency_key` is required in `POST /transfer` requests and present on `TransferRequest`, but idempotency caching/deduplication is **not implemented yet**.
-- Atomic repository updates are **not implemented yet**; the current transfer implementation is an intermediate version.
 
 ## Available Endpoints
 
-> **Note:** The `POST /transfer` endpoint currently runs an intermediate transfer implementation without idempotency caching or atomic repository updates.
+> **Note:** `POST /transfer` uses atomic synchronous in-memory balance updates, but idempotency caching is not implemented yet.
 
 ### `GET /health`
 
@@ -231,7 +242,7 @@ Retrieve a single account by its ID.
 
 Execute a wallet-to-wallet transfer between two accounts.
 
-> **Intermediate Implementation Note:** Idempotency caching and atomic repository updates are not implemented yet. Duplicate requests with the same `idempotency_key` will currently be processed again rather than returning a cached result.
+> **Note:** Idempotency caching is not implemented yet. Duplicate requests with the same `idempotency_key` will currently be processed again rather than returning a cached result.
 
 #### Request Body (`application/json`)
 

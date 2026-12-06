@@ -1,4 +1,5 @@
 import { Account } from "../types/account";
+import { TransferError, TransferResult } from "../types/transfer";
 
 const DEFAULT_INITIAL_ACCOUNTS: readonly Account[] = [
   { id: "account-1", balance: 100000 },
@@ -94,6 +95,88 @@ export class AccountRepository {
     this.accounts.set(id, updatedAccount);
 
     return cloneAccount(updatedAccount);
+  }
+
+  /**
+   * Atomically validate and transfer an amount between two distinct accounts.
+   * All validations and calculations complete before either balance is modified.
+   */
+  transferBalance(
+    fromAccountId: string,
+    toAccountId: string,
+    amount: number
+  ): TransferResult {
+    if (!Number.isSafeInteger(amount) || amount <= 0) {
+      throw new TransferError(
+        "INVALID_AMOUNT",
+        "Transfer amount must be a positive safe integer."
+      );
+    }
+
+    if (fromAccountId === toAccountId) {
+      throw new TransferError(
+        "SAME_ACCOUNT",
+        "Cannot transfer to the same account."
+      );
+    }
+
+    const sender = this.accounts.get(fromAccountId);
+    if (!sender) {
+      throw new TransferError("SENDER_NOT_FOUND", "Sender account not found.");
+    }
+
+    const receiver = this.accounts.get(toAccountId);
+    if (!receiver) {
+      throw new TransferError(
+        "RECEIVER_NOT_FOUND",
+        "Receiver account not found."
+      );
+    }
+
+    if (sender.balance < amount) {
+      throw new TransferError("INSUFFICIENT_FUNDS", "Insufficient funds.");
+    }
+
+    const newSenderBalance = sender.balance - amount;
+    if (receiver.balance > Number.MAX_SAFE_INTEGER - amount) {
+      throw new TransferError(
+        "BALANCE_OVERFLOW",
+        "Receiver balance would exceed the maximum safe integer."
+      );
+    }
+    const newReceiverBalance = receiver.balance + amount;
+
+    if (
+      !Number.isSafeInteger(newSenderBalance) ||
+      newSenderBalance < 0 ||
+      !Number.isSafeInteger(newReceiverBalance) ||
+      newReceiverBalance < 0
+    ) {
+      throw new TransferError(
+        "BALANCE_OVERFLOW",
+        "Resulting account balances must be non-negative safe integers."
+      );
+    }
+
+    const updatedSender: Account = {
+      id: sender.id,
+      balance: newSenderBalance,
+    };
+    const updatedReceiver: Account = {
+      id: receiver.id,
+      balance: newReceiverBalance,
+    };
+
+    this.accounts.set(sender.id, updatedSender);
+    this.accounts.set(receiver.id, updatedReceiver);
+
+    return {
+      from_account: updatedSender.id,
+      to_account: updatedReceiver.id,
+      amount,
+      sender_balance: updatedSender.balance,
+      receiver_balance: updatedReceiver.balance,
+    };
   }
 }
 
