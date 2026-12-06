@@ -2,7 +2,7 @@
 
 A REST API for wallet-to-wallet transfers built with Node.js, TypeScript, and Express.
 
-Currently, the project is at the initial setup stage with the Express application scaffold, TypeScript configuration, test runner setup, and a health-check endpoint.
+Currently, the project includes the Express application scaffold, TypeScript configuration, Jest/Supertest setup, a health-check endpoint (`GET /health`), and an in-memory account model and repository. No account HTTP endpoints or transfer functionality have been implemented yet.
 
 ## Technology Stack
 
@@ -77,21 +77,65 @@ npm run typecheck
 
 ```text
 src/
-  app.ts            # Express application setup and middleware
-  server.ts         # HTTP server entry point (uses PORT env var, defaults to 3000)
+  app.ts                        # Express application setup and middleware
+  server.ts                     # HTTP server entry point (uses PORT env var, defaults to 3000)
+  repositories/
+    account.repository.ts       # In-memory Map-based AccountRepository
   routes/
-    index.ts        # Route definitions
+    index.ts                    # Route definitions
+  types/
+    account.ts                  # Account interface definition
 tests/
-  app.test.ts       # Supertest integration tests
+  account.repository.test.ts    # AccountRepository unit tests
+  app.test.ts                   # Supertest integration tests
 .gitignore
-jest.config.ts      # Jest and ts-jest configuration
+jest.config.ts                  # Jest and ts-jest configuration
 package.json
 package-lock.json
 README.md
-tsconfig.json       # Strict TypeScript configuration (src/ -> dist/)
+tsconfig.json                   # Strict TypeScript configuration (src/ -> dist/)
 ```
 
+## Account Model & In-Memory Storage
+
+### `Account` Interface (`src/types/account.ts`)
+
+```ts
+export interface Account {
+  id: string;
+  balance: number;
+}
+```
+
+- `id`: Unique non-empty string identifier for the account.
+- `balance`: Integer currency units (for example, cents), validated as a non-negative safe integer rather than floating-point decimals.
+
+### `AccountRepository` (`src/repositories/account.repository.ts`)
+
+Accounts are stored in memory using a private `Map<string, Account>`. All operations copy account objects on write and read so external modifications to returned or input objects cannot alter stored data.
+
+> **Note:** Because storage is strictly in-memory, all account data is temporary and resets whenever the application restarts.
+
+#### Initial Development Accounts
+
+By default, `AccountRepository` initializes with three accounts:
+
+| Account ID | Balance (units) |
+| --- | ---: |
+| `account-1` | `100000` |
+| `account-2` | `50000` |
+| `account-3` | `0` |
+
+#### Available Operations
+
+- `findById(id: string): Account | undefined` — Returns a copy of the matching account, or `undefined` if not found.
+- `findAll(): Account[]` — Returns an array of independent copies of all stored accounts.
+- `create(account: Account): Account` — Validates a non-empty unique `id` and non-negative safe-integer `balance`, stores a copy, and returns a copy.
+- `updateBalance(id: string, balance: number): Account | undefined` — Validates a non-negative safe-integer `balance`, updates the account if it exists and returns a copy, or returns `undefined` if the account does not exist.
+
 ## Available Endpoints
+
+> **Note:** Only the health-check endpoint is currently exposed. Account HTTP endpoints and transfer endpoints have not been implemented yet.
 
 ### `GET /health`
 
